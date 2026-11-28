@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"text/tabwriter"
 
 	"agent-inbox/internal/store"
 	"github.com/spf13/cobra"
@@ -38,11 +39,19 @@ blocking wait support for multi-agent workflows.`,
 }
 
 func init() {
+	cobra.EnableCommandSorting = false
 	rootCmd.PersistentFlags().StringVar(
 		&flagStorePath,
 		"store",
 		"",
 		"path to inbox store JSON file (defaults to user config dir)",
+	)
+	rootCmd.AddCommand(
+		newCreateCmd(),
+		newMailboxesCmd(),
+		newSendCmd(),
+		newListCmd(),
+		newWaitCmd(),
 	)
 }
 
@@ -54,6 +63,30 @@ func SetVersion(v string) {
 // Execute runs the root Cobra command.
 func Execute() error {
 	return rootCmd.Execute()
+}
+
+func usageErr(cmd *cobra.Command, msg string) error {
+	return fmt.Errorf("%s\nUsage: %s\nTry '%s --help' for more information.", msg, cmd.UseLine(), cmd.CommandPath())
+}
+
+func requireMailboxArg(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return usageErr(cmd, "missing <mailbox> (run 'agent-inbox mailboxes' to list mailboxes, or 'agent-inbox create <name>' to create one)")
+	}
+	if len(args) > 1 {
+		return usageErr(cmd, fmt.Sprintf("too many arguments: unexpected %q", args[1]))
+	}
+	if strings.TrimSpace(args[0]) == "" {
+		return usageErr(cmd, "<mailbox> cannot be empty")
+	}
+	return nil
+}
+
+func requireNoArgs(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return usageErr(cmd, fmt.Sprintf("unexpected argument %q", args[0]))
+	}
+	return nil
 }
 
 func openStore() (*store.Store, error) {
@@ -68,16 +101,24 @@ func openStore() (*store.Store, error) {
 	return store.Open(path), nil
 }
 
-func writeMessageLine(w io.Writer, msg store.Message) {
-	sender := msg.From
-	if sender == "" {
-		sender = "-"
+func writeMessagesTable(w io.Writer, messages []store.Message) {
+	if len(messages) == 0 {
+		return
 	}
-	cwd := msg.Cwd
-	if cwd == "" {
-		cwd = "-"
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "SEQ\tTIME\tFROM\tTYPE\tCWD\tMESSAGE")
+	for _, msg := range messages {
+		sender := msg.From
+		if sender == "" {
+			sender = "-"
+		}
+		cwd := msg.Cwd
+		if cwd == "" {
+			cwd = "-"
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", msg.Seq, msg.Timestamp, sender, msg.Type, cwd, msg.Message)
 	}
-	fmt.Fprintf(w, "#%d\t%s\t%s\t[%s]\t%s\t%s\n", msg.Seq, msg.Timestamp, sender, msg.Type, cwd, msg.Message)
+	_ = tw.Flush()
 }
 
 func writeJSON(w io.Writer, v any) error {

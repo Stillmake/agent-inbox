@@ -1,14 +1,13 @@
 package cmd
 
 import (
-	"fmt"
 	"strings"
 
 	"agent-inbox/internal/store"
 	"github.com/spf13/cobra"
 )
 
-func init() {
+func newListCmd() *cobra.Command {
 	var (
 		peek   bool
 		pop    bool
@@ -23,12 +22,12 @@ func init() {
 		Long: `Read messages from <mailbox>.
 By default, returned messages are removed so concurrent agents do not
 process them again. Pass --peek to read without removing.`,
-		Args: cobra.ExactArgs(1),
+		Example: `  agent-inbox list main
+  agent-inbox list --peek main
+  agent-inbox list --since 5 --json main`,
+		Args: requireMailboxArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mailbox := strings.TrimSpace(args[0])
-			if mailbox == "" {
-				return fmt.Errorf("mailbox cannot be empty")
-			}
 
 			consume := true
 			if peek && !pop {
@@ -50,9 +49,7 @@ process them again. Pass --peek to read without removing.`,
 				}
 				return writeJSON(cmd.OutOrStdout(), messages)
 			}
-			for _, msg := range messages {
-				writeMessageLine(cmd.OutOrStdout(), msg)
-			}
+			writeMessagesTable(cmd.OutOrStdout(), messages)
 			return nil
 		},
 	}
@@ -61,6 +58,5 @@ process them again. Pass --peek to read without removing.`,
 	listCmd.Flags().BoolVar(&pop, "pop", false, "remove messages on read (default)")
 	listCmd.Flags().Uint64Var(&since, "since", 0, "only return messages with seq > <since>")
 	listCmd.Flags().BoolVar(&asJSON, "json", false, "output JSON array")
-
-	rootCmd.AddCommand(listCmd)
+	return listCmd
 }

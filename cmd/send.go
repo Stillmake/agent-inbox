@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func init() {
+func newSendCmd() *cobra.Command {
 	var (
 		msgType string
 		from    string
@@ -18,14 +18,24 @@ func init() {
 	sendCmd := &cobra.Command{
 		Use:   "send <mailbox> <message>...",
 		Short: "Post a message to a named mailbox",
-		Args:  cobra.MinimumNArgs(2),
-		Example: `  agent-inbox send main "build passed"
-  agent-inbox send main --from worker1 --type done "tests passed"`,
+		Long: `Post a message to a registered <mailbox> (by name or full UUID; names are case-insensitive).
+Multiple trailing arguments are joined with spaces.`,
+		Example: `  agent-inbox send Newton "build passed"
+  agent-inbox send Newton --from worker1 --type done "tests passed"`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return usageErr(cmd, "missing <mailbox> and <message>")
+			}
+			if strings.TrimSpace(args[0]) == "" {
+				return usageErr(cmd, "<mailbox> cannot be empty")
+			}
+			if len(args) < 2 || strings.TrimSpace(strings.Join(args[1:], " ")) == "" {
+				return usageErr(cmd, "missing <message>")
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mailbox := strings.TrimSpace(args[0])
-			if mailbox == "" {
-				return fmt.Errorf("mailbox cannot be empty")
-			}
 			body := strings.TrimSpace(strings.Join(args[1:], " "))
 			if body == "" {
 				return fmt.Errorf("message cannot be empty")
@@ -50,6 +60,5 @@ func init() {
 	sendCmd.Flags().StringVarP(&msgType, "type", "t", "message", "event type label")
 	sendCmd.Flags().StringVar(&from, "from", "", "optional sender identifier")
 	sendCmd.Flags().BoolVar(&asJSON, "json", false, "output created message as JSON")
-
-	rootCmd.AddCommand(sendCmd)
+	return sendCmd
 }
