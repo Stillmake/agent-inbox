@@ -17,7 +17,6 @@ import (
 
 const (
 	DefaultRetention    = 7 * 24 * time.Hour
-	DefaultMaxPerBox    = 200
 	waitPollInterval    = 50 * time.Millisecond
 	waitRefreshInterval = 1 * time.Second
 )
@@ -102,7 +101,6 @@ type persistedState struct {
 type Store struct {
 	path      string
 	retention time.Duration
-	maxPerBox int
 	nowFunc   func() time.Time
 }
 
@@ -120,7 +118,6 @@ func Open(path string) *Store {
 	return &Store{
 		path:      path,
 		retention: DefaultRetention,
-		maxPerBox: DefaultMaxPerBox,
 		nowFunc:   time.Now,
 	}
 }
@@ -273,9 +270,6 @@ func (s *Store) Post(target, from, title, body string) (Mail, error) {
 			Timestamp: s.nowFunc().UTC().Format(time.RFC3339Nano),
 		}
 		box.Mails = append(box.Mails, entry)
-		if len(box.Mails) > s.maxPerBox {
-			box.Mails = box.Mails[len(box.Mails)-s.maxPerBox:]
-		}
 		return true, nil
 	})
 	return entry, err
