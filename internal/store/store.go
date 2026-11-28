@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,7 @@ const (
 	waitRefreshInterval = 1 * time.Second
 )
 
-var ErrTimeout = errors.New("timed out waiting for message")
+var ErrTimeout = errors.New("timed out waiting for mail")
 
 // MailboxExistsError is returned when attempting to create a mailbox whose name
 // (case-insensitive) is already registered.
@@ -43,25 +44,44 @@ func (e *MailboxNotFoundError) Error() string {
 	return fmt.Sprintf("mailbox %q not found (run 'agent-inbox create %s' first)", e.Target, e.Target)
 }
 
-// Message represents a single asynchronous message in a registered mailbox.
-type Message struct {
-	Seq       uint64 `json:"seq"`
+// MailNotFoundError is returned when a mail ID does not exist in a mailbox.
+type MailNotFoundError struct {
+	Mailbox string
+	MailID  string
+}
+
+func (e *MailNotFoundError) Error() string {
+	return fmt.Sprintf("mail %q not found in mailbox %q (run 'agent-inbox list %s' to see available mails)", e.MailID, e.Mailbox, e.Mailbox)
+}
+
+// Mail represents a full mail item stored inside a mailbox.
+type Mail struct {
+	ID        string `json:"id"`
 	MailboxID string `json:"mailboxId"`
 	Mailbox   string `json:"mailbox"`
 	From      string `json:"from,omitempty"`
-	Type      string `json:"type"`
-	Message   string `json:"message"`
-	Cwd       string `json:"cwd,omitempty"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Timestamp string `json:"timestamp"`
+}
+
+// MailSummary represents a mail header without its body (used by list/wait).
+type MailSummary struct {
+	ID        string `json:"id"`
+	MailboxID string `json:"mailboxId"`
+	Mailbox   string `json:"mailbox"`
+	From      string `json:"from,omitempty"`
+	Title     string `json:"title"`
 	Timestamp string `json:"timestamp"`
 }
 
 // Mailbox represents a registered mailbox identified by a full UUID and a
 // unique case-insensitive name.
 type Mailbox struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt string    `json:"createdAt"`
-	Messages  []Message `json:"messages,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"createdAt"`
+	Mails     []Mail `json:"mails,omitempty"`
 }
 
 // MailboxSummary summarizes a registered mailbox.
@@ -69,17 +89,16 @@ type MailboxSummary struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Count     int    `json:"count"`
-	LatestSeq uint64 `json:"latestSeq"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
 	CreatedAt string `json:"createdAt"`
 }
 
 type persistedState struct {
-	NextSeq   uint64              `json:"nextSeq"`
 	Mailboxes map[string]*Mailbox `json:"mailboxes"`
 }
 
 // Store is a file-backed, flock-synchronized mailbox store with atomic writes
-// and automatic 7-day message retention pruning.
+// and automatic 7-day mail retention pruning.
 type Store struct {
 	path      string
 	retention time.Duration
@@ -117,6 +136,24 @@ func newUUID() (string, error) {
 		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
+func newMailID(existing []Mail) (string, error) {
+	used := make(map[string]struct{}, len(existing))
+	for _, m := range existing {
+		used[strings.ToLower(m.ID)] = struct{}{}
+	}
+	var b [2]byte
+	for i := 0; i < 64; i++ {
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", fmt.Errorf("generate mail id: %w", err)
+		}
+		id := hex.EncodeToString(b[:])
+		if _, exists := used[id]; !exists {
+			return id, nil
+		}
+	}
+	return "", errors.New("failed to allocate unique 4-char mail id")
+}
+
 func findMailbox(st *persistedState, target string) *Mailbox {
 	trimmed := strings.TrimSpace(target)
 	if trimmed == "" {
@@ -133,18 +170,43 @@ func findMailbox(st *persistedState, target string) *Mailbox {
 	return nil
 }
 
-func summarize(box *Mailbox) MailboxSummary {
-	var latestSeq uint64
-	if n := len(box.Messages); n > 0 {
-		latestSeq = box.Messages[n-1].Seq
+func summarizeMailbox(box *Mailbox) MailboxSummary {
+	var updatedAt string
+	for _, m := range box.Mails {
+		if m.Timestamp > updatedAt {
+			updatedAt = m.Timestamp
+		}
 	}
 	return MailboxSummary{
 		ID:        box.ID,
 		Name:      box.Name,
-		Count:     len(box.Messages),
-		LatestSeq: latestSeq,
+		Count:     len(box.Mails),
+		UpdatedAt: updatedAt,
 		CreatedAt: box.CreatedAt,
 	}
+}
+
+func summarizeMails(mails []Mail) []MailSummary {
+	if len(mails) == 0 {
+		return nil
+	}
+	sorted := make([]Mail, len(mails))
+	copy(sorted, mails)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return sorted[i].Timestamp < sorted[j].Timestamp
+	})
+	out := make([]MailSummary, len(sorted))
+	for i, m := range sorted {
+		out[i] = MailSummary{
+			ID:        m.ID,
+			MailboxID: m.MailboxID,
+			Mailbox:   m.Mailbox,
+			From:      m.From,
+			Title:     m.Title,
+			Timestamp: m.Timestamp,
+		}
+	}
+	return out
 }
 
 // Create registers a new empty mailbox with a unique case-insensitive name and
@@ -170,123 +232,138 @@ func (s *Store) Create(name string) (MailboxSummary, error) {
 			CreatedAt: s.nowFunc().UTC().Format(time.RFC3339Nano),
 		}
 		st.Mailboxes[id] = box
-		summary = summarize(box)
+		summary = summarizeMailbox(box)
 		return true, nil
 	})
 	return summary, err
 }
 
-// Post appends a message to a registered mailbox (matched by UUID or
-// case-insensitive name).
-func (s *Store) Post(target, from, msgType, body, cwd string) (Message, error) {
+// Post appends a new mail with a unique 4-char hex ID to a registered mailbox.
+func (s *Store) Post(target, from, title, body string) (Mail, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return Message{}, errors.New("mailbox cannot be empty")
+		return Mail{}, errors.New("mailbox cannot be empty")
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return Mail{}, errors.New("title cannot be empty")
 	}
 	body = strings.TrimSpace(body)
 	if body == "" {
-		return Message{}, errors.New("message cannot be empty")
-	}
-	if strings.TrimSpace(msgType) == "" {
-		msgType = "message"
+		return Mail{}, errors.New("body cannot be empty")
 	}
 
-	var entry Message
+	var entry Mail
 	err := s.withLock(func(st *persistedState) (bool, error) {
 		box := findMailbox(st, target)
 		if box == nil {
 			return false, &MailboxNotFoundError{Target: target}
 		}
-		entry = Message{
-			Seq:       st.NextSeq,
+		mailID, err := newMailID(box.Mails)
+		if err != nil {
+			return false, err
+		}
+		entry = Mail{
+			ID:        mailID,
 			MailboxID: box.ID,
 			Mailbox:   box.Name,
 			From:      strings.TrimSpace(from),
-			Type:      strings.TrimSpace(msgType),
-			Message:   body,
-			Cwd:       strings.TrimSpace(cwd),
+			Title:     title,
+			Body:      body,
 			Timestamp: s.nowFunc().UTC().Format(time.RFC3339Nano),
 		}
-		st.NextSeq++
-
-		box.Messages = append(box.Messages, entry)
-		if len(box.Messages) > s.maxPerBox {
-			box.Messages = box.Messages[len(box.Messages)-s.maxPerBox:]
+		box.Mails = append(box.Mails, entry)
+		if len(box.Mails) > s.maxPerBox {
+			box.Mails = box.Mails[len(box.Mails)-s.maxPerBox:]
 		}
 		return true, nil
 	})
 	return entry, err
 }
 
-// List reads messages from a registered mailbox with seq > since. When consume
-// is true, matched messages are atomically removed while keeping the mailbox
-// registered.
-func (s *Store) List(target string, since uint64, consume bool) ([]Message, error) {
+// List returns headers of all mails in a registered mailbox, sorted by time
+// ascending. It never modifies or deletes mails.
+func (s *Store) List(target string) ([]MailSummary, error) {
 	target = strings.TrimSpace(target)
-	var matched []Message
+	var out []MailSummary
 	err := s.withLock(func(st *persistedState) (bool, error) {
 		box := findMailbox(st, target)
 		if box == nil {
 			return false, &MailboxNotFoundError{Target: target}
 		}
-		if len(box.Messages) == 0 {
-			return false, nil
-		}
-
-		var remaining []Message
-		for _, m := range box.Messages {
-			if m.Seq > since {
-				matched = append(matched, m)
-			} else if consume {
-				remaining = append(remaining, m)
-			}
-		}
-
-		if consume && len(matched) > 0 {
-			box.Messages = remaining
-			return true, nil
-		}
+		out = summarizeMails(box.Mails)
 		return false, nil
 	})
-	return matched, err
+	return out, err
 }
 
-// Wait blocks until a matching message (seq > since, optional sender match)
-// arrives in a registered mailbox, or ctx expires (returning ErrTimeout).
-func (s *Store) Wait(ctx context.Context, target, from string, since uint64, consume bool) (Message, error) {
+// Read fetches a single mail by its 4-char ID (case-insensitive). When consume
+// is true (pop), the mail is atomically removed from the mailbox.
+func (s *Store) Read(target, mailID string, consume bool) (Mail, error) {
 	target = strings.TrimSpace(target)
-	normalizedFrom := strings.ToLower(strings.TrimSpace(from))
+	mailID = strings.TrimSpace(mailID)
+	var found Mail
+	err := s.withLock(func(st *persistedState) (bool, error) {
+		box := findMailbox(st, target)
+		if box == nil {
+			return false, &MailboxNotFoundError{Target: target}
+		}
+		for i, m := range box.Mails {
+			if strings.EqualFold(m.ID, mailID) {
+				found = m
+				if consume {
+					box.Mails = append(box.Mails[:i], box.Mails[i+1:]...)
+					return true, nil
+				}
+				return false, nil
+			}
+		}
+		return false, &MailNotFoundError{Mailbox: box.Name, MailID: mailID}
+	})
+	return found, err
+}
 
-	tryPop := func() (Message, bool, error) {
-		var found Message
-		var ok bool
+// Wait blocks until a new mail arrives in target after Wait is called and
+// returns the mailbox's full header list without consuming any mail. Returns
+// ErrTimeout when ctx expires.
+func (s *Store) Wait(ctx context.Context, target string) ([]MailSummary, error) {
+	target = strings.TrimSpace(target)
+
+	seen := make(map[string]struct{})
+	if err := s.withLock(func(st *persistedState) (bool, error) {
+		box := findMailbox(st, target)
+		if box == nil {
+			return false, &MailboxNotFoundError{Target: target}
+		}
+		for _, m := range box.Mails {
+			seen[m.ID] = struct{}{}
+		}
+		return false, nil
+	}); err != nil {
+		return nil, err
+	}
+
+	checkNew := func() ([]MailSummary, bool, error) {
+		var list []MailSummary
+		var matched bool
 		err := s.withLock(func(st *persistedState) (bool, error) {
 			box := findMailbox(st, target)
 			if box == nil {
 				return false, &MailboxNotFoundError{Target: target}
 			}
-			for i, m := range box.Messages {
-				if m.Seq <= since {
+			for _, m := range box.Mails {
+				if _, existed := seen[m.ID]; existed {
 					continue
 				}
-				if normalizedFrom != "" && strings.ToLower(m.From) != normalizedFrom {
-					continue
-				}
-				found = m
-				ok = true
-				if consume {
-					box.Messages = append(box.Messages[:i], box.Messages[i+1:]...)
-					return true, nil
-				}
-				return false, nil
+				matched = true
+				break
+			}
+			if matched {
+				list = summarizeMails(box.Mails)
 			}
 			return false, nil
 		})
-		return found, ok, err
-	}
-
-	if msg, ok, err := tryPop(); err != nil || ok {
-		return msg, err
+		return list, matched, err
 	}
 
 	var lastMod time.Time
@@ -304,7 +381,7 @@ func (s *Store) Wait(ctx context.Context, target, from string, since uint64, con
 	for {
 		select {
 		case <-ctx.Done():
-			return Message{}, ErrTimeout
+			return nil, ErrTimeout
 		case <-pollTicker.C:
 			info, err := os.Stat(s.path)
 			if err != nil {
@@ -315,24 +392,24 @@ func (s *Store) Wait(ctx context.Context, target, from string, since uint64, con
 			}
 			lastMod = info.ModTime()
 			lastSize = info.Size()
-			if msg, ok, err := tryPop(); err != nil || ok {
-				return msg, err
+			if list, ok, err := checkNew(); err != nil || ok {
+				return list, err
 			}
 		case <-refreshTicker.C:
-			if msg, ok, err := tryPop(); err != nil || ok {
-				return msg, err
+			if list, ok, err := checkNew(); err != nil || ok {
+				return list, err
 			}
 		}
 	}
 }
 
 // ListMailboxes returns all registered mailboxes (including empty ones), sorted
-// by latestSeq descending, then createdAt descending, then name ascending.
+// by latest mail timestamp descending, then createdAt descending, then name.
 func (s *Store) ListMailboxes() ([]MailboxSummary, error) {
 	var out []MailboxSummary
 	err := s.withLock(func(st *persistedState) (bool, error) {
 		for _, box := range st.Mailboxes {
-			out = append(out, summarize(box))
+			out = append(out, summarizeMailbox(box))
 		}
 		return false, nil
 	})
@@ -340,8 +417,8 @@ func (s *Store) ListMailboxes() ([]MailboxSummary, error) {
 		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].LatestSeq != out[j].LatestSeq {
-			return out[i].LatestSeq > out[j].LatestSeq
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt > out[j].UpdatedAt
 		}
 		if out[i].CreatedAt != out[j].CreatedAt {
 			return out[i].CreatedAt > out[j].CreatedAt
@@ -392,7 +469,6 @@ func (s *Store) withLock(fn func(*persistedState) (bool, error)) error {
 
 func (s *Store) loadUnlocked() (*persistedState, error) {
 	st := &persistedState{
-		NextSeq:   1,
 		Mailboxes: make(map[string]*Mailbox),
 	}
 	data, err := os.ReadFile(s.path)
@@ -411,20 +487,6 @@ func (s *Store) loadUnlocked() (*persistedState, error) {
 	if st.Mailboxes == nil {
 		st.Mailboxes = make(map[string]*Mailbox)
 	}
-	var maxSeq uint64
-	for _, box := range st.Mailboxes {
-		if box == nil {
-			continue
-		}
-		for _, m := range box.Messages {
-			if m.Seq > maxSeq {
-				maxSeq = m.Seq
-			}
-		}
-	}
-	if st.NextSeq <= maxSeq {
-		st.NextSeq = maxSeq + 1
-	}
 	return st, nil
 }
 
@@ -432,11 +494,11 @@ func (s *Store) pruneExpired(st *persistedState) bool {
 	cutoff := s.nowFunc().Add(-s.retention)
 	changed := false
 	for _, box := range st.Mailboxes {
-		if box == nil || len(box.Messages) == 0 {
+		if box == nil || len(box.Mails) == 0 {
 			continue
 		}
-		var kept []Message
-		for _, m := range box.Messages {
+		var kept []Mail
+		for _, m := range box.Mails {
 			ts, err := time.Parse(time.RFC3339Nano, m.Timestamp)
 			if err != nil {
 				ts, err = time.Parse(time.RFC3339, m.Timestamp)
@@ -445,9 +507,9 @@ func (s *Store) pruneExpired(st *persistedState) bool {
 				kept = append(kept, m)
 			}
 		}
-		if len(kept) != len(box.Messages) {
+		if len(kept) != len(box.Mails) {
 			changed = true
-			box.Messages = kept
+			box.Mails = kept
 		}
 	}
 	return changed

@@ -36,13 +36,13 @@ func newMailboxesCmd() *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tID\tMESSAGES\tLATEST SEQ")
+			fmt.Fprintln(tw, "NAME\tID\tMAILS\tUPDATED")
 			for _, box := range boxes {
-				seq := "-"
-				if box.LatestSeq > 0 {
-					seq = fmt.Sprintf("%d", box.LatestSeq)
+				updated := box.UpdatedAt
+				if updated == "" {
+					updated = "-"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", box.Name, box.ID, box.Count, seq)
+				fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", box.Name, box.ID, box.Count, updated)
 			}
 			_ = tw.Flush()
 			return nil

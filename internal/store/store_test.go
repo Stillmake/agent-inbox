@@ -26,7 +26,6 @@ func TestCreateDuplicateCaseInsensitiveAndUUIDLookup(t *testing.T) {
 		t.Fatalf("unexpected created mailbox: %+v", created)
 	}
 
-	// Duplicate with different casing should fail with MailboxExistsError.
 	_, err = st.Create("newton")
 	var existsErr *MailboxExistsError
 	if !errors.As(err, &existsErr) {
@@ -36,73 +35,89 @@ func TestCreateDuplicateCaseInsensitiveAndUUIDLookup(t *testing.T) {
 		t.Fatalf("unexpected exists error: %+v", existsErr)
 	}
 
-	// Send via lowercase name, read via uppercase UUID.
-	msg, err := st.Post("newton", "worker1", "done", "gravity works", "/tmp")
+	mail, err := st.Post("newton", "/tmp/lab", "Gravity Report", "apple fell at 9.8m/s^2")
 	if err != nil {
 		t.Fatalf("Post via lowercase name: %v", err)
 	}
-	if msg.Mailbox != "Newton" || msg.MailboxID != created.ID {
-		t.Fatalf("unexpected message metadata: %+v", msg)
+	if len(mail.ID) != 4 || mail.Mailbox != "Newton" || mail.MailboxID != created.ID || mail.From != "/tmp/lab" {
+		t.Fatalf("unexpected mail metadata: %+v", mail)
 	}
 
-	msgs, err := st.List(strings.ToUpper(created.ID), 0, false)
-	if err != nil || len(msgs) != 1 || msgs[0].Message != "gravity works" {
-		t.Fatalf("List via UUID failed: msgs=%+v err=%v", msgs, err)
+	// List via uppercase UUID is read-only and returns headers.
+	headers, err := st.List(strings.ToUpper(created.ID))
+	if err != nil || len(headers) != 1 || headers[0].Title != "Gravity Report" || headers[0].From != "/tmp/lab" {
+		t.Fatalf("List via UUID failed: headers=%+v err=%v", headers, err)
 	}
 }
 
-func TestUnregisteredMailboxReturnsNotFound(t *testing.T) {
+func TestUnregisteredMailboxAndMissingMail(t *testing.T) {
 	st := newTestStore(t)
 
 	var notFound *MailboxNotFoundError
-	if _, err := st.Post("ghost", "w1", "message", "hi", ""); !errors.As(err, &notFound) {
+	if _, err := st.Post("ghost", "/tmp", "T", "B"); !errors.As(err, &notFound) {
 		t.Fatalf("Post expected MailboxNotFoundError, got %v", err)
 	}
-	if _, err := st.List("ghost", 0, true); !errors.As(err, &notFound) {
+	if _, err := st.List("ghost"); !errors.As(err, &notFound) {
 		t.Fatalf("List expected MailboxNotFoundError, got %v", err)
 	}
-	if _, err := st.Wait(context.Background(), "ghost", "", 0, true); !errors.As(err, &notFound) {
+	if _, err := st.Read("ghost", "abcd", false); !errors.As(err, &notFound) {
+		t.Fatalf("Read expected MailboxNotFoundError, got %v", err)
+	}
+	if _, err := st.Wait(context.Background(), "ghost"); !errors.As(err, &notFound) {
 		t.Fatalf("Wait expected MailboxNotFoundError, got %v", err)
+	}
+
+	if _, err := st.Create("Newton"); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	var mailNotFound *MailNotFoundError
+	if _, err := st.Read("Newton", "ffff", false); !errors.As(err, &mailNotFound) {
+		t.Fatalf("Read missing mail expected MailNotFoundError, got %v", err)
 	}
 }
 
-func TestPostListPopAndPeek(t *testing.T) {
+func TestListPeekPopAndTimeOrder(t *testing.T) {
 	st := newTestStore(t)
-	if _, err := st.Create("main"); err != nil {
-		t.Fatalf("Create main: %v", err)
+	if _, err := st.Create("Newton"); err != nil {
+		t.Fatalf("Create: %v", err)
 	}
 
-	m1, err := st.Post("main", "worker1", "done", "build passed", "/tmp")
+	t1 := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	st.nowFunc = func() time.Time { return t1 }
+	m1, err := st.Post("newton", "/tmp/a", "First", "body 1")
 	if err != nil {
 		t.Fatalf("Post m1: %v", err)
 	}
-	m2, err := st.Post("main", "worker2", "message", "ready", "/tmp")
+
+	st.nowFunc = func() time.Time { return t1.Add(5 * time.Second) }
+	m2, err := st.Post("newton", "/tmp/b", "Second", "body 2")
 	if err != nil {
 		t.Fatalf("Post m2: %v", err)
 	}
-	if m1.Seq != 1 || m2.Seq != 2 {
-		t.Fatalf("unexpected seqs: %d, %d", m1.Seq, m2.Seq)
+
+	for i := 0; i < 2; i++ {
+		headers, err := st.List("Newton")
+		if err != nil || len(headers) != 2 || headers[0].ID != m1.ID || headers[1].ID != m2.ID {
+			t.Fatalf("List pass %d failed: headers=%+v err=%v", i, headers, err)
+		}
 	}
 
-	peeked, err := st.List("main", 0, false)
-	if err != nil || len(peeked) != 2 {
-		t.Fatalf("peek expected 2 messages, got %d (err=%v)", len(peeked), err)
+	peeked, err := st.Read("Newton", strings.ToUpper(m1.ID), false)
+	if err != nil || peeked.Body != "body 1" || peeked.From != "/tmp/a" {
+		t.Fatalf("Peek failed: %+v err=%v", peeked, err)
+	}
+	headers, _ := st.List("Newton")
+	if len(headers) != 2 {
+		t.Fatalf("expected 2 mails after peek, got %d", len(headers))
 	}
 
-	after1, err := st.List("main", 1, true)
-	if err != nil || len(after1) != 1 || after1[0].Seq != 2 {
-		t.Fatalf("expected only seq 2, got %+v (err=%v)", after1, err)
+	popped, err := st.Read("Newton", m1.ID, true)
+	if err != nil || popped.Body != "body 1" {
+		t.Fatalf("Pop failed: %+v err=%v", popped, err)
 	}
-
-	rest, err := st.List("main", 0, true)
-	if err != nil || len(rest) != 1 || rest[0].Seq != 1 {
-		t.Fatalf("expected remaining seq 1, got %+v (err=%v)", rest, err)
-	}
-
-	// Mailbox stays registered even when empty.
-	empty, err := st.List("main", 0, true)
-	if err != nil || len(empty) != 0 {
-		t.Fatalf("expected empty registered mailbox, got %d (err=%v)", len(empty), err)
+	headers, _ = st.List("Newton")
+	if len(headers) != 1 || headers[0].ID != m2.ID {
+		t.Fatalf("expected only m2 after pop, got %+v", headers)
 	}
 }
 
@@ -111,7 +126,8 @@ func TestConcurrentPopSingleConsumer(t *testing.T) {
 	if _, err := st.Create("jobs"); err != nil {
 		t.Fatalf("Create jobs: %v", err)
 	}
-	if _, err := st.Post("jobs", "boss", "task", "run-once", ""); err != nil {
+	mail, err := st.Post("jobs", "/tmp/boss", "Run Once", "payload")
+	if err != nil {
 		t.Fatalf("Post: %v", err)
 	}
 
@@ -124,34 +140,36 @@ func TestConcurrentPopSingleConsumer(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			msgs, err := st.List("jobs", 0, true)
-			if err != nil {
-				t.Errorf("List error: %v", err)
-				return
+			_, err := st.Read("jobs", mail.ID, true)
+			if err == nil {
+				mu.Lock()
+				consumed++
+				mu.Unlock()
 			}
-			mu.Lock()
-			consumed += len(msgs)
-			mu.Unlock()
 		}()
 	}
 	wg.Wait()
 
 	if consumed != 1 {
-		t.Fatalf("expected exactly 1 consumer to pop the message, got %d", consumed)
+		t.Fatalf("expected exactly 1 consumer to pop mail, got %d", consumed)
 	}
 }
 
-func TestWaitDeliveryAndTimeout(t *testing.T) {
+func TestWaitReturnsListOnNewMailAndTimeout(t *testing.T) {
 	st := newTestStore(t)
 	created, err := st.Create("Newton")
 	if err != nil {
 		t.Fatalf("Create Newton: %v", err)
 	}
+	oldMail, err := st.Post("Newton", "/tmp/old", "Earlier", "already here")
+	if err != nil {
+		t.Fatalf("Post old: %v", err)
+	}
 
 	ctxTimeout, cancelTimeout := context.WithTimeout(context.Background(), 120*time.Millisecond)
 	defer cancelTimeout()
-	if _, err := st.Wait(ctxTimeout, "newton", "", 0, true); !errors.Is(err, ErrTimeout) {
-		t.Fatalf("expected ErrTimeout, got %v", err)
+	if _, err := st.Wait(ctxTimeout, "newton"); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("expected ErrTimeout when no new mail arrives, got %v", err)
 	}
 
 	ctxWait, cancelWait := context.WithTimeout(context.Background(), 2*time.Second)
@@ -159,45 +177,23 @@ func TestWaitDeliveryAndTimeout(t *testing.T) {
 
 	go func() {
 		time.Sleep(80 * time.Millisecond)
-		_, _ = st.Post(created.ID, "other", "info", "ignore me", "")
-		time.Sleep(60 * time.Millisecond)
-		_, _ = st.Post("NEWTON", "target", "done", "finished", "")
+		_, _ = st.Post(created.ID, "/tmp/worker", "Finished", "all green")
 	}()
 
-	got, err := st.Wait(ctxWait, "newton", "target", 0, true)
+	headers, err := st.Wait(ctxWait, "newton")
 	if err != nil {
 		t.Fatalf("Wait failed: %v", err)
 	}
-	if got.From != "target" || got.Message != "finished" {
-		t.Fatalf("unexpected message: %+v", got)
+	if len(headers) != 2 || headers[0].ID != oldMail.ID || headers[1].Title != "Finished" {
+		t.Fatalf("unexpected headers from Wait: %+v", headers)
 	}
-
-	rest, err := st.List("Newton", 0, false)
-	if err != nil || len(rest) != 1 || rest[0].From != "other" {
-		t.Fatalf("expected only 'other' remaining, got %+v (err=%v)", rest, err)
-	}
-}
-
-func TestListMailboxes(t *testing.T) {
-	st := newTestStore(t)
-	if _, err := st.Create("Newton"); err != nil {
-		t.Fatalf("Create Newton: %v", err)
-	}
-	if _, err := st.Create("EmptyBox"); err != nil {
-		t.Fatalf("Create EmptyBox: %v", err)
-	}
-	if _, err := st.Post("newton", "w1", "message", "hello", ""); err != nil {
-		t.Fatalf("Post: %v", err)
-	}
-
-	// Both non-empty and empty registered mailboxes appear.
-	boxes, err := st.ListMailboxes()
-	if err != nil || len(boxes) != 2 || boxes[0].Name != "Newton" || boxes[1].Name != "EmptyBox" {
-		t.Fatalf("unexpected mailboxes: %+v (err=%v)", boxes, err)
+	after, err := st.List("Newton")
+	if err != nil || len(after) != 2 {
+		t.Fatalf("Wait should not consume mails, got %+v (err=%v)", after, err)
 	}
 }
 
-func TestRetentionPruningKeepsMailbox(t *testing.T) {
+func TestListMailboxesAndRetentionPruning(t *testing.T) {
 	st := newTestStore(t)
 	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	st.nowFunc = func() time.Time { return base }
@@ -205,18 +201,25 @@ func TestRetentionPruningKeepsMailbox(t *testing.T) {
 	if _, err := st.Create("OldBox"); err != nil {
 		t.Fatalf("Create OldBox: %v", err)
 	}
-	if _, err := st.Post("oldbox", "w1", "message", "stale", ""); err != nil {
+	if _, err := st.Create("EmptyBox"); err != nil {
+		t.Fatalf("Create EmptyBox: %v", err)
+	}
+	if _, err := st.Post("oldbox", "/tmp/old", "Stale", "old body"); err != nil {
 		t.Fatalf("Post old: %v", err)
 	}
 
-	// Advance 8 days -> expired messages pruned, but OldBox remains registered.
-	st.nowFunc = func() time.Time { return base.Add(8 * 24 * time.Hour) }
-	msgs, err := st.List("oldbox", 0, false)
-	if err != nil || len(msgs) != 0 {
-		t.Fatalf("expected expired messages to be pruned, got %+v (err=%v)", msgs, err)
-	}
 	boxes, err := st.ListMailboxes()
-	if err != nil || len(boxes) != 1 || boxes[0].Name != "OldBox" || boxes[0].Count != 0 {
-		t.Fatalf("expected OldBox to stay registered with 0 messages, got %+v", boxes)
+	if err != nil || len(boxes) != 2 || boxes[0].Name != "OldBox" || boxes[1].Name != "EmptyBox" {
+		t.Fatalf("unexpected mailboxes: %+v (err=%v)", boxes, err)
+	}
+
+	st.nowFunc = func() time.Time { return base.Add(8 * 24 * time.Hour) }
+	headers, err := st.List("oldbox")
+	if err != nil || len(headers) != 0 {
+		t.Fatalf("expected expired mails pruned, got %+v (err=%v)", headers, err)
+	}
+	boxes, err = st.ListMailboxes()
+	if err != nil || len(boxes) != 2 {
+		t.Fatalf("expected both mailboxes to remain registered, got %+v", boxes)
 	}
 }

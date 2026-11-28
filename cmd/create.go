@@ -48,8 +48,10 @@ either its name (case-insensitive) or its UUID.`,
 			fmt.Fprintf(w, "Created mailbox: %s\n", box.Name)
 			fmt.Fprintf(w, "ID: %s\n\n", box.ID)
 			fmt.Fprintf(w, "Quick start (address by name %q or ID %q, case-insensitive):\n", box.Name, box.ID)
-			fmt.Fprintf(w, "  agent-inbox send %s \"hello\"\n", box.Name)
+			fmt.Fprintf(w, "  agent-inbox send %s --title \"Hello\" --body \"build passed\"\n", box.Name)
 			fmt.Fprintf(w, "  agent-inbox list %s\n", box.Name)
+			fmt.Fprintf(w, "  agent-inbox peek %s <mail-id>   # read without removing\n", box.Name)
+			fmt.Fprintf(w, "  agent-inbox pop  %s <mail-id>   # read and remove\n", box.Name)
 			fmt.Fprintf(w, "  agent-inbox wait %s --timeout 60\n", box.Name)
 			return nil
 		},

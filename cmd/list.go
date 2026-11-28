@@ -8,55 +8,40 @@ import (
 )
 
 func newListCmd() *cobra.Command {
-	var (
-		peek   bool
-		pop    bool
-		since  uint64
-		asJSON bool
-	)
+	var asJSON bool
 
 	listCmd := &cobra.Command{
 		Use:     "list <mailbox>",
 		Aliases: []string{"ls"},
-		Short:   "Read messages from a mailbox (consumes by default)",
-		Long: `Read messages from <mailbox>.
-By default, returned messages are removed so concurrent agents do not
-process them again. Pass --peek to read without removing.`,
-		Example: `  agent-inbox list main
-  agent-inbox list --peek main
-  agent-inbox list --since 5 --json main`,
+		Short:   "List mail titles in a mailbox (read-only, sorted by time)",
+		Long: `List mail headers (ID, time, sender, title) in <mailbox>, sorted
+chronologically by time. This command is read-only and never removes mails.
+Use 'peek' or 'pop' with a mail ID to read its body.`,
+		Example: `  agent-inbox list Newton
+  agent-inbox list --json Newton`,
 		Args: requireMailboxArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mailbox := strings.TrimSpace(args[0])
-
-			consume := true
-			if peek && !pop {
-				consume = false
-			}
-
 			st, err := openStore()
 			if err != nil {
 				return err
 			}
-			messages, err := st.List(mailbox, since, consume)
+			mails, err := st.List(mailbox)
 			if err != nil {
 				return err
 			}
 
 			if asJSON {
-				if messages == nil {
-					messages = []store.Message{}
+				if mails == nil {
+					mails = []store.MailSummary{}
 				}
-				return writeJSON(cmd.OutOrStdout(), messages)
+				return writeJSON(cmd.OutOrStdout(), mails)
 			}
-			writeMessagesTable(cmd.OutOrStdout(), messages)
+			writeMailSummariesTable(cmd.OutOrStdout(), mails)
 			return nil
 		},
 	}
 
-	listCmd.Flags().BoolVar(&peek, "peek", false, "read messages without removing them")
-	listCmd.Flags().BoolVar(&pop, "pop", false, "remove messages on read (default)")
-	listCmd.Flags().Uint64Var(&since, "since", 0, "only return messages with seq > <since>")
 	listCmd.Flags().BoolVar(&asJSON, "json", false, "output JSON array")
 	return listCmd
 }

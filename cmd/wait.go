@@ -13,33 +13,25 @@ import (
 
 func newWaitCmd() *cobra.Command {
 	var (
-		from           string
-		since          uint64
 		timeoutSeconds int
-		peek           bool
-		pop            bool
 		asJSON         bool
 	)
 
 	waitCmd := &cobra.Command{
 		Use:   "wait <mailbox>",
-		Short: "Block until a matching message arrives (exit 124 on timeout)",
-		Long: `Wait for a message in <mailbox> and remove it on delivery.
-Exits with code 124 if the timeout expires with no matching message.`,
-		Example: `  agent-inbox wait main
-  agent-inbox wait main --from worker1 --timeout 30
-  agent-inbox wait main --peek --json`,
+		Short: "Block until a new mail arrives, then print the mailbox list (exit 124 on timeout)",
+		Long: `Wait for a new mail to arrive in <mailbox> after this command starts.
+When a new mail arrives, prints the mailbox's title list without consuming
+any mail so you can choose to 'peek' or 'pop'. Exits with code 124 on timeout.`,
+		Example: `  agent-inbox wait Newton
+  agent-inbox wait Newton --timeout 30
+  agent-inbox wait Newton --json`,
 		Args: requireMailboxArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if timeoutSeconds <= 0 {
 				return fmt.Errorf("--timeout must be a positive integer")
 			}
 			mailbox := strings.TrimSpace(args[0])
-
-			consume := true
-			if peek && !pop {
-				consume = false
-			}
 
 			st, err := openStore()
 			if err != nil {
@@ -49,7 +41,7 @@ Exits with code 124 if the timeout expires with no matching message.`,
 			ctx, cancel := context.WithTimeout(cmd.Context(), time.Duration(timeoutSeconds)*time.Second)
 			defer cancel()
 
-			msg, err := st.Wait(ctx, mailbox, from, since, consume)
+			mails, err := st.Wait(ctx, mailbox)
 			if err != nil {
 				if errors.Is(err, store.ErrTimeout) {
 					cmd.SilenceErrors = true
@@ -59,18 +51,17 @@ Exits with code 124 if the timeout expires with no matching message.`,
 			}
 
 			if asJSON {
-				return writeJSON(cmd.OutOrStdout(), msg)
+				if mails == nil {
+					mails = []store.MailSummary{}
+				}
+				return writeJSON(cmd.OutOrStdout(), mails)
 			}
-			writeMessagesTable(cmd.OutOrStdout(), []store.Message{msg})
+			writeMailSummariesTable(cmd.OutOrStdout(), mails)
 			return nil
 		},
 	}
 
-	waitCmd.Flags().StringVar(&from, "from", "", "only match messages from <id>")
-	waitCmd.Flags().Uint64Var(&since, "since", 0, "only match messages with seq > <since>")
 	waitCmd.Flags().IntVarP(&timeoutSeconds, "timeout", "t", 60, "max seconds to wait")
-	waitCmd.Flags().BoolVar(&peek, "peek", false, "do not remove the matched message")
-	waitCmd.Flags().BoolVar(&pop, "pop", false, "remove the matched message on delivery (default)")
-	waitCmd.Flags().BoolVar(&asJSON, "json", false, "output JSON object")
+	waitCmd.Flags().BoolVar(&asJSON, "json", false, "output JSON array")
 	return waitCmd
 }

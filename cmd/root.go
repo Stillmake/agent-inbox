@@ -30,8 +30,8 @@ var rootCmd = &cobra.Command{
 	Use:   "agent-inbox",
 	Short: "Lightweight asynchronous mailboxes for coordinating terminal agents",
 	Long: `agent-inbox provides independent named mailboxes backed by a local file
-with atomic locking, 7-day retention, burn-on-read (pop) semantics, and
-blocking wait support for multi-agent workflows.`,
+with atomic locking, 7-day retention, header-only listing, and explicit
+peek/pop body reading for multi-agent workflows.`,
 	SilenceUsage: true,
 	CompletionOptions: cobra.CompletionOptions{
 		DisableDefaultCmd: true,
@@ -51,6 +51,8 @@ func init() {
 		newMailboxesCmd(),
 		newSendCmd(),
 		newListCmd(),
+		newPeekCmd(),
+		newPopCmd(),
 		newWaitCmd(),
 	)
 }
@@ -82,6 +84,25 @@ func requireMailboxArg(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+func requireMailboxAndMailIDArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return usageErr(cmd, "missing <mailbox> and <mail-id>")
+	}
+	if strings.TrimSpace(args[0]) == "" {
+		return usageErr(cmd, "<mailbox> cannot be empty")
+	}
+	if len(args) == 1 {
+		return usageErr(cmd, fmt.Sprintf("missing <mail-id> (run 'agent-inbox list %s' to see mail IDs)", args[0]))
+	}
+	if len(args) > 2 {
+		return usageErr(cmd, fmt.Sprintf("too many arguments: unexpected %q", args[2]))
+	}
+	if strings.TrimSpace(args[1]) == "" {
+		return usageErr(cmd, "<mail-id> cannot be empty")
+	}
+	return nil
+}
+
 func requireNoArgs(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		return usageErr(cmd, fmt.Sprintf("unexpected argument %q", args[0]))
@@ -101,24 +122,32 @@ func openStore() (*store.Store, error) {
 	return store.Open(path), nil
 }
 
-func writeMessagesTable(w io.Writer, messages []store.Message) {
-	if len(messages) == 0 {
+func writeMailSummariesTable(w io.Writer, mails []store.MailSummary) {
+	if len(mails) == 0 {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SEQ\tTIME\tFROM\tTYPE\tCWD\tMESSAGE")
-	for _, msg := range messages {
-		sender := msg.From
-		if sender == "" {
-			sender = "-"
+	fmt.Fprintln(tw, "ID\tTITLE\tTIME\tFROM")
+	for _, m := range mails {
+		from := m.From
+		if from == "" {
+			from = "-"
 		}
-		cwd := msg.Cwd
-		if cwd == "" {
-			cwd = "-"
-		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", msg.Seq, msg.Timestamp, sender, msg.Type, cwd, msg.Message)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", m.ID, m.Title, m.Timestamp, from)
 	}
 	_ = tw.Flush()
+}
+
+func writeMailDetail(w io.Writer, m store.Mail) {
+	from := m.From
+	if from == "" {
+		from = "-"
+	}
+	fmt.Fprintf(w, "ID:    %s\n", m.ID)
+	fmt.Fprintf(w, "Title: %s\n", m.Title)
+	fmt.Fprintf(w, "Time:  %s\n", m.Timestamp)
+	fmt.Fprintf(w, "From:  %s\n\n", from)
+	fmt.Fprintln(w, m.Body)
 }
 
 func writeJSON(w io.Writer, v any) error {

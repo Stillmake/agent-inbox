@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -10,55 +11,57 @@ import (
 
 func newSendCmd() *cobra.Command {
 	var (
-		msgType string
-		from    string
-		asJSON  bool
+		title  string
+		body   string
+		asJSON bool
 	)
 
 	sendCmd := &cobra.Command{
-		Use:   "send <mailbox> <message>...",
-		Short: "Post a message to a named mailbox",
-		Long: `Post a message to a registered <mailbox> (by name or full UUID; names are case-insensitive).
-Multiple trailing arguments are joined with spaces.`,
-		Example: `  agent-inbox send Newton "build passed"
-  agent-inbox send Newton --from worker1 --type done "tests passed"`,
-		Args: func(cmd *cobra.Command, args []string) error {
-			if len(args) == 0 {
-				return usageErr(cmd, "missing <mailbox> and <message>")
-			}
-			if strings.TrimSpace(args[0]) == "" {
-				return usageErr(cmd, "<mailbox> cannot be empty")
-			}
-			if len(args) < 2 || strings.TrimSpace(strings.Join(args[1:], " ")) == "" {
-				return usageErr(cmd, "missing <message>")
-			}
-			return nil
-		},
+		Use:   "send <mailbox>",
+		Short: "Send a mail with a title and body to a registered mailbox",
+		Long: `Send a mail to a registered <mailbox> (by name or full UUID; names are
+case-insensitive). Both --title and --body are required. Pass --body -
+to read the mail body from stdin. The sender's working directory is
+recorded automatically as From.`,
+		Example: `  agent-inbox send Newton --title "Build passed" --body "All 42 tests green."
+  agent-inbox send Newton -t "Review" -b "Please check PR #12"
+  cat report.md | agent-inbox send Newton --title "Report" --body -`,
+		Args: requireMailboxArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mailbox := strings.TrimSpace(args[0])
-			body := strings.TrimSpace(strings.Join(args[1:], " "))
-			if body == "" {
-				return fmt.Errorf("message cannot be empty")
+			if strings.TrimSpace(title) == "" {
+				return usageErr(cmd, "missing required flag --title")
+			}
+			if body == "-" {
+				data, err := io.ReadAll(cmd.InOrStdin())
+				if err != nil {
+					return fmt.Errorf("read body from stdin: %w", err)
+				}
+				body = string(data)
+			}
+			if strings.TrimSpace(body) == "" {
+				return usageErr(cmd, "missing required flag --body")
 			}
 
 			st, err := openStore()
 			if err != nil {
 				return err
 			}
-			cwd, _ := os.Getwd()
-			entry, err := st.Post(mailbox, strings.TrimSpace(from), msgType, body, cwd)
+			from, _ := os.Getwd()
+			entry, err := st.Post(mailbox, from, title, body)
 			if err != nil {
 				return err
 			}
 			if asJSON {
 				return writeJSON(cmd.OutOrStdout(), entry)
 			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Sent mail %s to %s\n", entry.ID, entry.Mailbox)
 			return nil
 		},
 	}
 
-	sendCmd.Flags().StringVarP(&msgType, "type", "t", "message", "event type label")
-	sendCmd.Flags().StringVar(&from, "from", "", "optional sender identifier")
-	sendCmd.Flags().BoolVar(&asJSON, "json", false, "output created message as JSON")
+	sendCmd.Flags().StringVarP(&title, "title", "t", "", "mail title (required)")
+	sendCmd.Flags().StringVarP(&body, "body", "b", "", "mail body, or '-' to read from stdin (required)")
+	sendCmd.Flags().BoolVar(&asJSON, "json", false, "output created mail as JSON")
 	return sendCmd
 }
