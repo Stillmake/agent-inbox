@@ -56,9 +56,6 @@ type Store struct {
 
 // DefaultPath resolves the default inbox.json path.
 func DefaultPath() (string, error) {
-	if env := strings.TrimSpace(os.Getenv("AGENT_INBOX_FILE")); env != "" {
-		return env, nil
-	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve user config dir: %w", err)
@@ -76,40 +73,9 @@ func Open(path string) *Store {
 	}
 }
 
-// ShortID normalizes a standard 36-char UUID into its 8-char lowercase hex
-// prefix (matching Actor's session short IDs). Non-UUID strings are returned
-// trimmed as-is.
-func ShortID(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if isUUID(trimmed) {
-		hex := strings.ReplaceAll(trimmed, "-", "")
-		return strings.ToLower(hex[:8])
-	}
-	return trimmed
-}
-
-func isUUID(s string) bool {
-	if len(s) != 36 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if c != '-' {
-				return false
-			}
-			continue
-		}
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
-}
-
 // Post appends a message to mailbox.
 func (s *Store) Post(mailbox, from, msgType, body, cwd string) (Message, error) {
-	mailbox = ShortID(mailbox)
+	mailbox = strings.TrimSpace(mailbox)
 	if mailbox == "" {
 		return Message{}, errors.New("mailbox cannot be empty")
 	}
@@ -126,7 +92,7 @@ func (s *Store) Post(mailbox, from, msgType, body, cwd string) (Message, error) 
 		entry = Message{
 			Seq:       st.NextSeq,
 			Mailbox:   mailbox,
-			From:      ShortID(from),
+			From:      strings.TrimSpace(from),
 			Type:      strings.TrimSpace(msgType),
 			Message:   body,
 			Cwd:       strings.TrimSpace(cwd),
@@ -148,7 +114,7 @@ func (s *Store) Post(mailbox, from, msgType, body, cwd string) (Message, error) 
 // matched messages are atomically removed so concurrent agents do not
 // double-process them.
 func (s *Store) List(mailbox string, since uint64, consume bool) ([]Message, error) {
-	mailbox = ShortID(mailbox)
+	mailbox = strings.TrimSpace(mailbox)
 	var matched []Message
 	err := s.withLock(func(st *persistedState) (bool, error) {
 		queue := st.Mailboxes[mailbox]
@@ -181,8 +147,8 @@ func (s *Store) List(mailbox string, since uint64, consume bool) ([]Message, err
 // Wait blocks until a matching message (seq > since, optional sender match)
 // arrives in mailbox, or ctx expires (returning ErrTimeout).
 func (s *Store) Wait(ctx context.Context, mailbox, from string, since uint64, consume bool) (Message, error) {
-	mailbox = ShortID(mailbox)
-	normalizedFrom := strings.ToLower(ShortID(from))
+	mailbox = strings.TrimSpace(mailbox)
+	normalizedFrom := strings.ToLower(strings.TrimSpace(from))
 
 	tryPop := func() (Message, bool, error) {
 		var found Message
@@ -257,7 +223,7 @@ func (s *Store) Wait(ctx context.Context, mailbox, from string, since uint64, co
 
 // Clear removes all messages from mailbox.
 func (s *Store) Clear(mailbox string) (int, error) {
-	mailbox = ShortID(mailbox)
+	mailbox = strings.TrimSpace(mailbox)
 	var removed int
 	err := s.withLock(func(st *persistedState) (bool, error) {
 		msgs, hadMsgs := st.Mailboxes[mailbox]

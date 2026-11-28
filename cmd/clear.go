@@ -1,22 +1,21 @@
 package cmd
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/spf13/cobra"
 )
 
 func init() {
 	clearCmd := &cobra.Command{
-		Use:   "clear [mailbox]",
+		Use:   "clear <mailbox>",
 		Short: "Remove all buffered messages from a mailbox",
-		Args:  cobra.MaximumNArgs(1),
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var rawMailbox string
-			if len(args) == 1 {
-				rawMailbox = args[0]
-			}
-			mailbox, err := resolveMailboxArg(rawMailbox)
-			if err != nil {
-				return err
+			mailbox := strings.TrimSpace(args[0])
+			if mailbox == "" {
+				return fmt.Errorf("mailbox cannot be empty")
 			}
 			st, err := openStore()
 			if err != nil {

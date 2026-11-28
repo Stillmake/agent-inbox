@@ -2,10 +2,8 @@ package cmd
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"agent-inbox/internal/store"
@@ -25,9 +23,7 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("exit status %d", e.Code)
 }
 
-var (
-	flagStorePath string
-)
+var flagStorePath string
 
 var rootCmd = &cobra.Command{
 	Use:   "agent-inbox",
@@ -36,6 +32,9 @@ var rootCmd = &cobra.Command{
 with atomic locking, 7-day retention, burn-on-read (pop) semantics, and
 blocking wait support for multi-agent workflows.`,
 	SilenceUsage: true,
+	CompletionOptions: cobra.CompletionOptions{
+		DisableDefaultCmd: true,
+	},
 }
 
 func init() {
@@ -43,7 +42,7 @@ func init() {
 		&flagStorePath,
 		"store",
 		"",
-		"path to inbox store JSON file (defaults to $AGENT_INBOX_FILE or user config dir)",
+		"path to inbox store JSON file (defaults to user config dir)",
 	)
 }
 
@@ -67,45 +66,6 @@ func openStore() (*store.Store, error) {
 		}
 	}
 	return store.Open(path), nil
-}
-
-func resolveMailboxArg(arg string) (string, error) {
-	trimmed := strings.TrimSpace(arg)
-	lower := strings.ToLower(trimmed)
-
-	if trimmed == "" || lower == "self" {
-		if id := firstNonEmpty(os.Getenv("AGENT_INBOX_ID"), os.Getenv("ACTOR_SESSION_ID")); id != "" {
-			return store.ShortID(id), nil
-		}
-		return "", errors.New("mailbox not specified (pass <mailbox> or set AGENT_INBOX_ID / ACTOR_SESSION_ID)")
-	}
-
-	if lower == "parent" {
-		if id := firstNonEmpty(os.Getenv("AGENT_INBOX_PARENT_ID"), os.Getenv("ACTOR_PARENT_SESSION_ID")); id != "" {
-			return store.ShortID(id), nil
-		}
-		return "", errors.New("parent mailbox unknown (set AGENT_INBOX_PARENT_ID or ACTOR_PARENT_SESSION_ID)")
-	}
-
-	return store.ShortID(trimmed), nil
-}
-
-func resolveSender(explicit string) string {
-	return store.ShortID(firstNonEmpty(
-		explicit,
-		os.Getenv("AGENT_INBOX_FROM"),
-		os.Getenv("AGENT_INBOX_ID"),
-		os.Getenv("ACTOR_SESSION_ID"),
-	))
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }
 
 func writeMessageLine(w io.Writer, msg store.Message) {

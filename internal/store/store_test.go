@@ -14,16 +14,6 @@ func newTestStore(t *testing.T) *Store {
 	return Open(filepath.Join(t.TempDir(), "inbox.json"))
 }
 
-func TestShortID(t *testing.T) {
-	got := ShortID("A1B2C3D4-E5F6-7890-ABCD-EF1234567890")
-	if got != "a1b2c3d4" {
-		t.Fatalf("expected a1b2c3d4, got %q", got)
-	}
-	if got := ShortID("main"); got != "main" {
-		t.Fatalf("expected main, got %q", got)
-	}
-}
-
 func TestPostListPopAndPeek(t *testing.T) {
 	st := newTestStore(t)
 

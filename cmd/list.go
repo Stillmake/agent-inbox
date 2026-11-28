@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"fmt"
+	"strings"
+
 	"agent-inbox/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -14,21 +17,17 @@ func init() {
 	)
 
 	listCmd := &cobra.Command{
-		Use:     "list [mailbox]",
+		Use:     "list <mailbox>",
 		Aliases: []string{"ls"},
 		Short:   "Read messages from a mailbox (consumes by default)",
-		Long: `Read messages in <mailbox> (defaults to $AGENT_INBOX_ID or $ACTOR_SESSION_ID).
+		Long: `Read messages from <mailbox>.
 By default, returned messages are removed so concurrent agents do not
 process them again. Pass --peek to read without removing.`,
-		Args: cobra.MaximumNArgs(1),
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var rawMailbox string
-			if len(args) == 1 {
-				rawMailbox = args[0]
-			}
-			mailbox, err := resolveMailboxArg(rawMailbox)
-			if err != nil {
-				return err
+			mailbox := strings.TrimSpace(args[0])
+			if mailbox == "" {
+				return fmt.Errorf("mailbox cannot be empty")
 			}
 
 			consume := true

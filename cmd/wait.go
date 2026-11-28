@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"agent-inbox/internal/store"
@@ -21,23 +22,18 @@ func init() {
 	)
 
 	waitCmd := &cobra.Command{
-		Use:   "wait [mailbox]",
+		Use:   "wait <mailbox>",
 		Short: "Block until a matching message arrives (exit 124 on timeout)",
-		Long: `Wait for a message in <mailbox> (defaults to $AGENT_INBOX_ID or $ACTOR_SESSION_ID)
-and remove it on delivery. Exits with code 124 if the timeout expires with no
-matching message.`,
-		Args: cobra.MaximumNArgs(1),
+		Long: `Wait for a message in <mailbox> and remove it on delivery.
+Exits with code 124 if the timeout expires with no matching message.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if timeoutSeconds <= 0 {
 				return fmt.Errorf("--timeout must be a positive integer")
 			}
-			var rawMailbox string
-			if len(args) == 1 {
-				rawMailbox = args[0]
-			}
-			mailbox, err := resolveMailboxArg(rawMailbox)
-			if err != nil {
-				return err
+			mailbox := strings.TrimSpace(args[0])
+			if mailbox == "" {
+				return fmt.Errorf("mailbox cannot be empty")
 			}
 
 			consume := true
