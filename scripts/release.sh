@@ -68,10 +68,19 @@ for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
   if [ "$os" = darwin ]; then
     codesign --force --sign "$SIGNING_IDENTITY" --options runtime --timestamp "$WORK/$name/agent-inbox"
     codesign --verify --strict --verbose=2 "$WORK/$name/agent-inbox"
-    ditto -c -k --keepParent "$WORK/$name" "$WORK/notary.zip"
-    asc notarization submit --file "$WORK/notary.zip" --wait
-    rm "$WORK/notary.zip"
   fi
+done
+
+# Submit both signed macOS binaries together; keep distribution archives separate.
+mkdir -p "$WORK/notary/arm64" "$WORK/notary/amd64"
+cp "$WORK/agent-inbox_${TAG}_darwin_arm64/agent-inbox" "$WORK/notary/arm64/agent-inbox"
+cp "$WORK/agent-inbox_${TAG}_darwin_amd64/agent-inbox" "$WORK/notary/amd64/agent-inbox"
+ditto -c -k --keepParent "$WORK/notary" "$WORK/notary.zip"
+asc notarization submit --file "$WORK/notary.zip" --wait
+
+for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+  os=${target%/*}; arch=${target#*/}
+  name="agent-inbox_${TAG}_${os}_${arch}"
   tar -C "$WORK" -czf "$WORK/dist/$name.tar.gz" "$name"
 done
 (cd "$WORK/dist" && shasum -a 256 *.tar.gz > checksums.txt)
