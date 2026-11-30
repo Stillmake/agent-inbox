@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,9 @@ func (e *ExitError) Error() string {
 	}
 	return fmt.Sprintf("exit status %d", e.Code)
 }
+
+//go:embed codex-tmux-example.md
+var workflowExample string
 
 var flagStorePath string
 
@@ -54,6 +58,15 @@ func init() {
 		newPeekCmd(),
 		newPopCmd(),
 		newWaitCmd(),
+		&cobra.Command{
+			Use:   "workflow",
+			Short: "Show an example workflow for coordinating Codex workers",
+			Args:  requireNoArgs,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				_, err := io.WriteString(cmd.OutOrStdout(), workflowExample)
+				return err
+			},
+		},
 	)
 }
 

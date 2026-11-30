@@ -40,6 +40,9 @@ agent-inbox wait Newton --timeout 60
 
 # List all registered mailboxes
 agent-inbox mailboxes
+
+# Print an example Codex and tmux coordination workflow
+agent-inbox workflow
 ```
 
 ## Build & Test
