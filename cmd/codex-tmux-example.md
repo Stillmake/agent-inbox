@@ -1,71 +1,54 @@
 # Example: Coordinating Codex Workers with tmux and agent-inbox
 
-A general-purpose orchestration workflow for delegating implementation work to parallel Codex workers inside `tmux` sessions, coordinated asynchronously via `agent-inbox`.
+An orchestration workflow for delegating parallel implementation tasks to Codex workers in `tmux` sessions, coordinated asynchronously via `agent-inbox`.
 
 ## Roles
 
-- **Orchestrator (main agent)**: plans, lands or defines shared data models first, visually inspects design mockups (e.g. Figma screenshots) before writing UI plans, reviews every worker's diff line-by-line against the spec, and sends targeted follow-ups until the result matches. Does not edit non-trivial code directly.
-- **Codex workers**: execute bounded, disjoint implementation tasks inside their own `tmux` sessions and report milestones, blockers, and completion through `agent-inbox`.
+- **Orchestrator (main agent)**: plans, lands shared contracts first, visually inspects UI mockups before writing UI plans, reviews every worker's diff line-by-line, and sends follow-ups until the result matches. Does not edit non-trivial code directly.
+- **Workers**: execute bounded, disjoint tasks in their own `tmux` sessions and report milestones, blockers, and completion via `agent-inbox`.
 
 ## Prerequisites
 
-- `tmux`
-- `codex` CLI
-- `agent-inbox` CLI — if not installed:
+`tmux`, `codex` CLI, and `agent-inbox` CLI (`brew install stillmake/tap/agent-inbox`).
+
+## Model and Approval Mode
+
+Use the same model, reasoning level, and approval mode across workers unless requested otherwise (check `codex --help` for version-specific flags):
 
 ```sh
-brew install stillmake/tap/agent-inbox
-```
-
-## Model, Reasoning, and Approval Mode
-
-Choose a model available in your Codex configuration for workers. Set the reasoning effort to a level supported by the chosen model.
-
-For a balance of autonomy and isolation, use automatic approval review with the workspace-write sandbox:
-
-```sh
+# Balanced: automatic approval review + workspace-write sandbox
 codex --approve-for-me -m "<model>" -c 'model_reasoning_effort="max"' "<TASK DESCRIPTION>"
-```
 
-For a reliable flagship model in an externally isolated environment, YOLO mode is another option:
-
-```sh
+# Flagship model: YOLO skips approval prompts and sandbox
 codex --yolo -m "<model>" -c 'model_reasoning_effort="max"' "<TASK DESCRIPTION>"
 ```
 
-`--yolo` skips approval prompts and the Codex sandbox. Model reliability does not provide isolation; use this mode only when the environment and task scope are trusted. Select the same model, reasoning level, and approval mode for each worker unless the user specifies otherwise. Approval behavior and available options can vary by Codex version; check `codex --help`.
-
 ## Naming Convention
 
-Because sessions are kept alive rather than cleaned up, use a collision-free, grep-friendly naming scheme with lowercase `a-z`, `0-9`, and `-` only (never use `.` or `:`, which `tmux` parses as window/pane separators):
+Use lowercase `a-z`, `0-9`, and `-` only (never `.` or `:`, which `tmux` treats as separators). Both `tmux` sessions and mailboxes are lightweight and disposable—create them as needed and leave them in place without cleanup unless requested.
 
-- **Worker `tmux` session**: `codex-<feature>-<task>-<n>`
-  - Prefix `codex-` separates Codex workers from helper sessions (such as `figma-<doc-key>-<port>`).
-  - `<feature>` groups a batch of parallel workers so `tmux ls | rg '^codex-<feature>-'` lists all workers for that feature.
-  - `<task>` names the worker's disjoint slice (`model`, `renderers`, `search`, `editor`, etc.).
-  - `<n>` is a 1-based attempt number (`1`, `2`, …); increment only when starting a fresh session after a working-tree reset. Check `tmux has-session -t <session>` before launching.
-  - Example: `codex-example-feature-editor-1`
-- **Coordinator `agent-inbox` mailbox**: `coord-<feature>-<n>`
-  - Scopes each orchestration run so concurrent features never mix mail.
-  - Example: `coord-example-feature-1`
-- **Plan / step files**: `{tmp}/codex-workflow/<session>/<nn>-<slug>.md`
-  - Example: `{tmp}/codex-workflow/codex-example-feature-editor-1/01-plan.md`, `02-fix.md`
+- **`tmux` session & same-name inbox**: `<project>-<feature>-<task>-<n>`
+  - `<project>` scopes `tmux ls` and `agent-inbox mailboxes` by repo; `<feature>` groups a batch of parallel workers; `<task>` names the disjoint slice; `<n>` is a 1-based attempt number incremented only after a working-tree reset (check `tmux has-session -t <session>` first).
+  - Each `tmux` session uses a mailbox with the same name as its session by default (`<session>` is both session name and inbox address).
+  - Example: `webapp-search-editor-1`, `webapp-search-api-1`
+- **Agents without a `tmux` session**: choose any unique mailbox name (e.g. `webapp-orch-1`).
+- **Plan / step files**: `{tmp}/agent-workflow/<session>/<nn>-<slug>.md` (e.g. `01-plan.md`, `02-fix.md`).
 
 ## Dispatching Tasks
 
-1. **Land shared contracts first**: When a feature spans multiple parallel tasks, land the shared data model first so every parallel worker reads the real types directly from disk instead of relying on a prompt-only contract.
-2. **Inspect designs visually**: Before writing any UI plan, visually inspect the target mockup frames (exporting preview images when needed) so layout, radii, colors, icons, and spacing are exact rather than inferred from node names alone.
-3. **Create a coordinator mailbox** (once per orchestration run):
+1. **Prep**: Land shared data models first so parallel workers read real types from disk; visually inspect target mockups before writing UI plans.
+2. **Create mailboxes as needed**: Use your `tmux` session name as `<coordinator-mailbox>` (or a unique name if not in `tmux`). Create `<session>` too if the worker will wait on its own inbox:
 
 ```sh
 agent-inbox create <coordinator-mailbox>
+# Optional: when the worker will also wait for incoming messages
+agent-inbox create <session>
 ```
 
-4. **Write a self-contained plan** per worker at `{tmp}/codex-workflow/<session>/<step>.md` containing:
-   - **Problem**: what is wrong or missing, where (files, symbols), and why.
-   - **Approach**: reuse existing code first (name it) and state what must not change.
-   - **Constraints**: project rules (`AGENTS.md`, feature workflow docs), build policy, read-only Git commands only, exact files allowed to change, and parallel conflict rule (stop and report if another task's edits conflict).
-   - **Progress & completion reporting**: instruct the worker to send blockers, milestones, and final completion to `<coordinator-mailbox>`:
+3. **Write a self-contained plan** at `{tmp}/agent-workflow/<session>/<step>.md` covering:
+   - **Problem & Approach**: what is missing/broken (files, symbols), existing code to reuse, and what must not change.
+   - **Constraints**: project rules (`AGENTS.md`), read-only Git only, allowed files, and parallel conflict rule (stop and report on conflict).
+   - **Reporting & Evidence**: exact verification commands/pass criteria, plus the reporting command for blockers, milestones, and completion:
 
 ```sh
 agent-inbox send <coordinator-mailbox> \
@@ -73,48 +56,40 @@ agent-inbox send <coordinator-mailbox> \
   --body "<summary + exact evidence output>"
 ```
 
-   - **Evidence**: exact verification commands and pass rules the worker must run and include in its mail body.
-5. **Launch each worker in a detached `tmux` session** from the repository root. This example uses automatic approval review. Ensure the sandbox and approval settings allow workers to access the repository, plan files, and `agent-inbox` mailbox:
+4. **Launch each worker in a detached `tmux` session** from the repo root (ensure sandbox/approval settings allow repo, plan file, and `agent-inbox` access):
 
 ```sh
 tmux new-session -d -s <session> -- \
   codex --approve-for-me -m "<model>" -c 'model_reasoning_effort="max"' \
-  "Read and execute {tmp}/codex-workflow/<session>/<step>.md. Report blockers and final completion to <coordinator-mailbox> via agent-inbox send."
+  "Read and execute {tmp}/agent-workflow/<session>/<step>.md. Report blockers and final completion to <coordinator-mailbox> via agent-inbox send."
 ```
 
-   Tasks that touch disjoint files may be launched in parallel under distinct session names (`codex-<feature>-<task>-<n>`). Users can attach live anytime with `tmux attach -t <session>`.
+   Launch disjoint tasks in parallel under distinct `<session>` names. Attach live anytime with `tmux attach -t <session>`. To steer a running worker, send a message directly to its prompt and press Enter. Codex typically receives it after the current tool call finishes.
 
-6. **Wait reactively for reports** (no polling loop):
+5. **Wait and read independently** (no polling loop): Any agent can wait on its own mailbox with `wait`, then read with `peek` or `pop`. Because `wait` only triggers on new mail arriving after it starts (exit `124` on timeout), check `list` before waiting—or after a timeout—to catch mail that arrived between waits:
 
 ```sh
 agent-inbox wait <coordinator-mailbox> --timeout 300
-```
-
-   Read incoming reports with:
-
-```sh
 agent-inbox list <coordinator-mailbox>
 agent-inbox pop <coordinator-mailbox> <mail-id>   # or `peek` to keep unread
 ```
 
 ## Review and Follow-Up Loop
 
-Never accept a worker's first pass on trust alone. After popping its report:
+Never accept a first pass on trust alone. After popping a report:
 
-1. Inspect the actual diff and changed files line-by-line against the plan, project rules, and visual mockup.
-2. For any defect or visual mismatch, write a follow-up step file `{tmp}/codex-workflow/<session>/<next-step>.md` (for example `02-fix.md`) listing each finding with `file:line`, concrete failure, required fix, updated evidence, and the `agent-inbox send` reporting command.
-3. Deliver the follow-up to the **same `<session>`** using `load-buffer` + `paste-buffer` (safe for multi-line text; avoid raw multi-line `send-keys`):
+1. Inspect the actual diff line-by-line against the plan, project rules, and mockups.
+2. For any defect, write `{tmp}/agent-workflow/<session>/<next-step>.md` (e.g. `02-fix.md`) with `file:line` findings, required fixes, updated evidence, and the `agent-inbox send` command.
+3. Deliver to the **same `<session>`**:
+   - If the worker is waiting on its same-named inbox, send via `agent-inbox send <session> --title "..." --body "..."`.
+   - If the worker is running or has returned to the interactive Codex prompt, deliver via `load-buffer` + `paste-buffer` (avoid raw multi-line `send-keys`):
 
 ```sh
-printf '%s' "Read and execute {tmp}/codex-workflow/<session>/<next-step>.md. Report completion to <coordinator-mailbox> via agent-inbox send." \
+printf '%s' "Read and execute {tmp}/agent-workflow/<session>/<next-step>.md. Report completion to <coordinator-mailbox> via agent-inbox send." \
   | tmux load-buffer -
 tmux paste-buffer -t <session>
 sleep 0.3
 tmux send-keys -t <session> Enter
 ```
 
-4. Start a new session (`<task>-<n+1>`) only after the working tree is reset, since an old session remembers discarded work.
-
-## Cleanup Policy
-
-Session cleanup is not required: leave `tmux` sessions, mailboxes, and local helper services (such as `design-preview-server.js`) running for inspection and reuse (unless the user explicitly requests it).
+4. Start `<n+1>` only after a working-tree reset, since an old session remembers discarded work.
