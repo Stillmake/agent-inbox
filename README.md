@@ -43,8 +43,9 @@ agent-inbox wait best-camera-app-filter-1 --timeout 60
 # List all registered mailboxes
 agent-inbox mailboxes
 
-# Print an example Codex and tmux coordination workflow
-agent-inbox workflow
+# Print example workflows for coordinating Codex or Claude Code workers with tmux
+agent-inbox workflow code
+agent-inbox workflow claude
 ```
 
 ## Build & Test

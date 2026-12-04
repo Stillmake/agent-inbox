@@ -13,7 +13,13 @@ An orchestration workflow for delegating parallel implementation tasks to Codex 
 
 ## Model and Approval Mode
 
-Use the same model, reasoning level, and approval mode across workers unless requested otherwise (check `codex --help` for version-specific flags):
+Use the same model, reasoning level, and approval mode across workers unless requested otherwise:
+
+List available models and their reasoning levels:
+
+```sh
+codex debug models | jq -r '.models[] | select(.visibility == "list") | "\(.slug)\t\([.supported_reasoning_levels[].effort] | join(", "))"'
+```
 
 ```sh
 # Balanced: automatic approval review + workspace-write sandbox
@@ -67,7 +73,7 @@ tmux new-session -d -s <session> -- \
   "Read and execute {tmp}/agent-workflow/<session>/<step>.md. Report blockers and final completion via 'agent-inbox send <coordinator-session>'."
 ```
 
-   Launch disjoint tasks in parallel under distinct `<session>` names. Attach live anytime with `tmux attach -t <session>`. To steer a running worker, send a message directly to its prompt and press Enter. Codex typically receives it after the current tool call finishes.
+   Launch disjoint tasks in parallel under distinct `<session>` names. Attach live with `tmux attach -t <session>` to handle trust or approval prompts; trust only folders you trust. To steer a running worker, send a message directly to its prompt and press Enter. The worker may queue the message while it is working.
 
 3. **Wait reactively for reports** (no polling loop): Wait on `<coordinator-session>` with `wait`, then read with `peek` or `pop`. Because `wait` only triggers on new mail arriving after it starts (exit `124` on timeout), check `list` before waiting—or after a timeout—to catch mail that arrived between waits:
 

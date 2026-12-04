@@ -28,6 +28,9 @@ func (e *ExitError) Error() string {
 //go:embed codex-tmux-example.md
 var workflowExample string
 
+//go:embed claude-tmux-example.md
+var claudeWorkflowExample string
+
 var flagStorePath string
 
 var rootCmd = &cobra.Command{
@@ -59,11 +62,23 @@ func init() {
 		newPopCmd(),
 		newWaitCmd(),
 		&cobra.Command{
-			Use:   "workflow",
-			Short: "Show an example workflow for coordinating Codex workers",
-			Args:  requireNoArgs,
+			Use:   "workflow [code|claude]",
+			Short: "Show an example workflow for coordinating Codex or Claude workers",
+			Args: func(cmd *cobra.Command, args []string) error {
+				if len(args) > 1 {
+					return usageErr(cmd, fmt.Sprintf("unexpected argument %q", args[1]))
+				}
+				if len(args) == 1 && args[0] != "code" && args[0] != "codex" && args[0] != "claude" {
+					return usageErr(cmd, fmt.Sprintf("unknown workflow %q (choose code or claude)", args[0]))
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
-				_, err := io.WriteString(cmd.OutOrStdout(), workflowExample)
+				example := workflowExample
+				if len(args) == 1 && args[0] == "claude" {
+					example = claudeWorkflowExample
+				}
+				_, err := io.WriteString(cmd.OutOrStdout(), example)
 				return err
 			},
 		},
